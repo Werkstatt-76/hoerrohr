@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Hoerrohr sink: the server end of the PC's `ssh vps python3 .../hoerrohr-sink` link.
+
+It listens on a Unix socket for the arecord shim. When the shim connects (Claude Code started
+recording), it writes START to stdout; the PC opens its mic and sends raw S16LE 16 kHz mono on
+stdin in fixed 2048-byte blocks, which go to the shim. When the shim disconnects (recording
+stopped), it writes STOP and the PC closes its mic. Blocks that arrive with no shim are dropped.
+"""
+import os
+import selectors
+import socket
+import sys
+
+SOCK = os.path.expanduser(os.environ.get("HOERROHR_SOCK", "~/.cache/hoerrohr/mic.sock"))
+BLOCK = 2048
+
+
+def say(word: str) -> None:
+    sys.stdout.write(word + "\n")
+    sys.stdout.flush()
+
+
+def main() -> int:
+    os.makedirs(os.path.dirname(SOCK), mode=0o700, exist_ok=True)
+    try:
+        os.unlink(SOCK)  # the newest PC connection takes over
+    except FileNotFoundError:
+        pass
+    old = os.umask(0o077)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(SOCK)
+    os.umask(old)
+    srv.listen(2)
+    stdin = sys.stdin.buffer
+    sel = selectors.DefaultSelector()
+    sel.register(srv, selectors.EVENT_READ, "accept")
+    sel.register(stdin, selectors.EVENT_READ, "audio")
+    shim = None
+    buf = b""
+
+    def drop_shim() -> None:
+        nonlocal shim
+        if shim:
+            sel.unregister(shim)
+            shim.close()
+            shim = None
+            say("STOP")
+
+    say("READY")
+    try:
+        while True:
+            for key, _ in sel.select():
+                if key.data == "accept":
+                    conn, _ = srv.accept()
+                    drop_shim()
+                    shim = conn
+                    sel.register(shim, selectors.EVENT_READ, "shim")
+                    say("START")
+                elif key.data == "shim" and key.fileobj is shim:
+                    try:
+                        gone = shim.recv(64) == b""
+                    except OSError:
+                        gone = True
+                    if gone:
+                        drop_shim()
+                elif key.data == "audio":
+                    chunk = os.read(stdin.fileno(), 65536)
+                    if not chunk:
+                        return 0  # the PC went away
+                    buf += chunk
+                    whole = len(buf) - len(buf) % BLOCK
+                    data, buf = buf[:whole], buf[whole:]
+                    if shim and data:
+                        try:
+                            shim.sendall(data)
+                        except OSError:
+                            drop_shim()
+    finally:
+        try:
+            if os.path.exists(SOCK):
+                os.unlink(SOCK)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

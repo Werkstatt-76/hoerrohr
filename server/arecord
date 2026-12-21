@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Hoerrohr server shim: stands in for ALSA's `arecord` so Claude Code's /voice can record from
+the microphone of the PC you SSH in from.
+
+On Linux without a sound card, Claude Code records with
+    arecord -f S16_LE -r 16000 -c 1 -t raw -q -
+after a probe that records to /dev/null for 150 ms. This shim answers all three calls:
+  --version          exit 0
+  target /dev/null   wait until killed (the probe); the microphone is not touched
+  target -           connect to the hoerrohr-sink socket and copy raw PCM to stdout until
+                     SIGTERM; the PC opens its microphone only while this connection is open
+"""
+import os
+import signal
+import socket
+import sys
+import time
+
+SOCK = os.path.expanduser(os.environ.get("HOERROHR_SOCK", "~/.cache/hoerrohr/mic.sock"))
+
+
+def stop(*_):
+    sys.exit(0)
+
+
+def pump(sock: socket.socket) -> int:
+    out = sys.stdout.buffer
+    try:
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                return 0
+            out.write(chunk)
+            out.flush()
+    except (BrokenPipeError, ConnectionError):
+        return 0
+    finally:
+        sock.close()
+
+
+def main(argv: list[str]) -> int:
+    if "--version" in argv:
+        print("arecord: version 1.2.11 (hoerrohr shim)")
+        return 0
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    if argv and argv[-1] == "/dev/null":
+        while True:
+            time.sleep(1)
+    if not argv or argv[-1] != "-":
+        print("hoerrohr: only raw capture to stdout is supported", file=sys.stderr)
+        return 1
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(SOCK)
+    except OSError:
+        print("hoerrohr: no microphone connected. Run `hoerrohr <this host>` on your PC.",
+              file=sys.stderr)
+        return 1
+    return pump(sock)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
