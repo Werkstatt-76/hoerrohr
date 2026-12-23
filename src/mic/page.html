@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, viewport-fit=cover">
+<title>Hoerrohr</title>
+<style>
+  body { margin: 0; min-height: 100dvh; display: grid; place-content: center; justify-items: center;
+    gap: 24px; padding: 24px; box-sizing: border-box; text-align: center;
+    font: 18px/1.5 "D-DIN", "DIN Alternate", Arial, sans-serif; background: #e0d8cd; color: #24201c; }
+  h1 { margin: 0; font-size: 34px; line-height: 1; letter-spacing: -.025em; }
+  p { margin: 0; max-width: 32ch; }
+  button { font: inherit; font-weight: 700; min-height: 52px; padding: 0 24px; border: 0; border-radius: 0;
+    background: #356b47; color: #ede7dc; }
+  button:focus-visible { outline: 3px solid #24201c; outline-offset: 3px; }
+  [hidden] { display: none; }
+  .rec #state { font-weight: 700; }
+  .rec #state::before { content: ""; display: inline-block; width: .7em; height: .7em; margin-right: .4em;
+    border-radius: 50%; background: #b15c39; }
+</style>
+<h1>Hoerrohr</h1>
+<p id="state" role="status"></p>
+<button id="allow"></button>
+<script>
+const text = {
+  en: { ask: 'Hoerrohr needs the microphone of this device.', allow: 'Allow microphone',
+    idle: 'Ready. Go back to your terminal and dictate; leave this page open.', rec: 'Recording',
+    lost: 'Hoerrohr is not running. Start it again and open the new link.',
+    denied: 'The browser did not give access to the microphone: ' },
+  de: { ask: 'Hoerrohr braucht das Mikrofon dieses Geräts.', allow: 'Mikrofon erlauben',
+    idle: 'Bereit. Geh zurück ins Terminal und diktiere; lass diese Seite offen.', rec: 'Aufnahme läuft',
+    lost: 'Hoerrohr läuft nicht. Starte es neu und öffne den neuen Link.',
+    denied: 'Der Browser gibt das Mikrofon nicht frei: ' },
+}
+const lang = navigator.language.startsWith('de') ? 'de' : 'en'
+const t = text[lang]
+const state = document.getElementById('state'), allow = document.getElementById('allow')
+document.documentElement.lang = lang
+state.textContent = t.ask
+allow.textContent = t.allow
+
+// Runs in the audio thread: any sample rate in, 16 kHz out (each sample the mean of its span),
+// posted in blocks of 100 ms.
+const worklet = `registerProcessor('to16k', class extends AudioWorkletProcessor {
+  constructor() { super(); this.out = new Int16Array(1600); this.n = 0; this.sum = 0; this.count = 0; this.at = 0 }
+  process([[input]]) {
+    for (const x of input ?? []) {
+      this.sum += x; this.count++; this.at += 16000
+      while (this.at >= sampleRate) {
+        this.at -= sampleRate
+        if (this.count) this.last = this.sum / this.count
+        this.out[this.n++] = Math.max(-1, Math.min(1, this.last)) * 32767
+        this.sum = this.count = 0
+        if (this.n === 1600) { this.port.postMessage(this.out.slice()); this.n = 0 }
+      }
+    }
+    return true
+  }
+})`
+
+allow.onclick = async () => {
+  try {
+    const context = new AudioContext()
+    context.resume()
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false } })
+    const [track] = stream.getAudioTracks()
+    await context.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: 'text/javascript' })))
+    const node = new AudioWorkletNode(context, 'to16k')
+    context.createMediaStreamSource(stream).connect(node).connect(context.destination)
+    allow.hidden = true
+
+    let recording = false, sending = Promise.resolve()
+    track.enabled = false // silence until Claude Code records
+    node.port.onmessage = ({ data }) => {
+      if (recording) sending = sending.then(() => fetch('audio', { method: 'POST', body: data })).catch(() => {})
+    }
+    const events = new EventSource('events')
+    events.onmessage = ({ data }) => {
+      recording = track.enabled = data === 'rec'
+      if (recording) context.resume()
+      document.body.className = data
+      state.textContent = t[data]
+    }
+    events.onerror = () => {
+      recording = track.enabled = false
+      document.body.className = ''
+      state.textContent = t.lost
+    }
+  } catch (error) {
+    state.textContent = t.denied + error.message
+  }
+}
+</script>

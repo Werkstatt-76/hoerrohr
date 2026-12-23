@@ -1,0 +1,27 @@
+[package]
+name = "hoerrohr"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Dictate to Claude Code on a remote server over SSH, with your own microphone"
+authors = ["Werkstatt 76 <hallo@werkstatt-76.de>"]
+license = "MIT"
+repository = "https://github.com/Werkstatt-76/hoerrohr"
+publish = false
+
+# No dependencies, on purpose: see CLAUDE.md.
+[dependencies]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
